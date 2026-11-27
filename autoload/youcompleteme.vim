@@ -777,11 +777,6 @@ function! youcompleteme#FormatPreFileSave()
   if !has_key(b:, 'ycm_format_supported')
     let cmds = youcompleteme#GetDefinedSubcommands()
     let b:ycm_format_supported = index( cmds, 'Format' ) >= 0
-    if b:ycm_format_supported
-      echom "'Format' subcommand is supported"
-    else
-      echom "'Format' subcommand is not supported; no format on save"
-    endif
   endif
 
   if !b:ycm_format_supported
