@@ -311,11 +311,17 @@ class DiagnosticInterface:
       start = location_extent[ 'start' ]
       self._line_to_diags[ start[ 'line_num' ] ].append( diag )
 
+    def GetSortKey( diag ):
+        if 'severity' in diag:
+            # we want lexographic sort with numeric severity always before kind
+            # pad the severity with some zeros to ensure this
+            return ( f"{diag['severity']:09}", diag['location']['column_num'] )
+        return ( diag[ 'kind' ], diag[ 'location' ][ 'column_num' ] )
+
     for diags in self._line_to_diags.values():
       # We also want errors to be listed before warnings so that errors aren't
       # hidden by the warnings; Vim won't place a sign over an existing one.
-      diags.sort( key = lambda diag: ( diag.get( 'severity', diag[ 'kind' ] ),
-                                       diag[ 'location' ][ 'column_num' ] ) )
+      diags.sort( key = GetSortKey )
 
 
 _DiagnosticIsError = CompileLevel( 'error' )
