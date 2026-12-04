@@ -756,8 +756,13 @@ endfunction
 
 function! youcompleteme#EnableFormatOnSaveForThisBuffer()
   let b:ycm_format_on_save = 1
-  autocmd BufWritePost,FileWritePost <buffer>
-        \ call youcompleteme#FormatPreFileSave()
+  " Clear any existing ones first, as this is typically called from an
+  " ftplugin, which is re-sourced e.g. on :edit
+  augroup ycm_format_on_save
+    autocmd! * <buffer>
+    autocmd BufWritePre,FileWritePre <buffer>
+          \ call youcompleteme#FormatPreFileSave()
+  augroup END
 endfunction
 
 function! youcompleteme#FormatPreFileSave()
