@@ -16,7 +16,7 @@
 # along with YouCompleteMe.  If not, see <http://www.gnu.org/licenses/>.
 
 from ycm.client.base_request import BaseRequest, BuildRequestData
-from ycm.vimsupport import PostVimMessage
+from ycm.vimsupport import PostVimMessage, ReplaceChunks
 
 import logging
 
@@ -81,6 +81,14 @@ def _HandlePollResponse( response, diagnostics_handler ):
         diagnostics_handler.UpdateWithNewDiagnosticsForFile(
           notification[ 'filepath' ],
           notification[ 'diagnostics' ] )
+      elif 'fixits' in notification:
+        # FORK: edits the server made of its own accord (e.g. when running a
+        # code action's command); apply them without asking
+        files_changed = set()
+        for fixit in notification[ 'fixits' ]:
+          _, fixit_files = ReplaceChunks( fixit[ 'chunks' ], silent = True )
+          files_changed.update( fixit_files )
+        diagnostics_handler.BuffersModifiedByServer( files_changed )
   elif response is False:
     # Don't keep polling for this file
     return False

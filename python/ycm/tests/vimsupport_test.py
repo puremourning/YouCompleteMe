@@ -677,6 +677,54 @@ class VimsupportTest( TestCase ):
                                 result_buffer )
 
 
+  @patch( 'os.makedirs' )
+  @patch( 'ycm.vimsupport._OpenFileInSplitIfNeeded',
+          return_value = ( 6, False ) )
+  @patch( 'ycm.vimsupport.GetBufferNumberForFilename', return_value = 5 )
+  @patch( 'vim.command', new_callable = ExtendedMock )
+  @patch( 'vim.eval', new_callable = ExtendedMock )
+  def test_ReplaceChunks_RenameFile( self, vim_eval, vim_command, *args ):
+    result = vimsupport.ReplaceChunks( [ { 'resource_op': {
+      'op': 'rename',
+      'old_filepath': '/x/old',
+      'new_filepath': '/y/new',
+      'options': {} } } ], silent = True )
+
+    # The buffer is saved before it's deleted, so we don't lose any changes
+    vim_eval.assert_has_exact_calls( [
+      call( "writefile( getbufline( 5, 1, '$' ), '/x/old' )" ),
+      call( "rename( '/x/old', '/y/new' )" ),
+    ] )
+    vim_command.assert_has_exact_calls( [ call( 'bdelete! 5' ) ] )
+    assert_that( result, equal_to( ( 1, { '/y/new' } ) ) )
+
+
+  @patch( 'ycm.vimsupport.GetBufferNumberForFilename', return_value = -1 )
+  @patch( 'vim.command', new_callable = ExtendedMock )
+  @patch( 'vim.eval', new_callable = ExtendedMock )
+  def test_ReplaceChunks_DeleteFile( self, vim_eval, vim_command, *args ):
+    result = vimsupport.ReplaceChunks( [
+      _BuildChunk( 1, 1, 1, 1, 'ignored', '/x/gone' ),
+      { 'resource_op': { 'op': 'delete',
+                         'uri': '/x/gone',
+                         'options': { 'recursive': True } } } ],
+      silent = True )
+
+    vim_eval.assert_has_exact_calls( [ call( "delete( '/x/gone', 'rf' )" ) ] )
+    vim_command.assert_not_called()
+    assert_that( result, equal_to( ( 2, { '/x/gone' } ) ) )
+
+
+  @patch( 'vim.current.window.cursor', ( 1, 1 ) )
+  def test_ReplaceChunk_SeveralLinesPastEndOfFile( self ):
+    result_buffer = VimBuffer( 'buffer', contents = [ 'first line' ] )
+    start, end = _BuildLocations( 4, 1, 4, 1 )
+    vimsupport.ReplaceChunk( start, end, 'fourth line', result_buffer )
+
+    AssertBuffersAreEqualAsBytes( [ 'first line', '', '', 'fourth line' ],
+                                  result_buffer )
+
+
   @patch( 'vim.current.window.cursor', ( 1, 3 ) )
   def test_ReplaceChunk_CursorPosition( self ):
     result_buffer = VimBuffer( 'buffer', contents = [ 'bar' ] )
@@ -833,18 +881,14 @@ class VimsupportTest( TestCase ):
       'line3',
     ) )
 
-    # GetBufferNumberForFilename is called twice:
-    #  - once to the check if we would require opening the file (so that we can
-    #    raise a warning)
-    #  - once whilst applying the changes
+    # GetBufferNumberForFilename is called once, whilst applying the changes
+    # (FORK: we don't check first whether we'd need to open the file)
     get_buffer_number_for_filename.assert_has_exact_calls( [
-      call( single_buffer_name ),
       call( single_buffer_name ),
     ] )
 
-    # BufferIsVisible is called twice for the same reasons as above
+    # BufferIsVisible is called once for the same reason
     buffer_is_visible.assert_has_exact_calls( [
-      call( 1 ),
       call( 1 ),
     ] )
 
@@ -875,23 +919,19 @@ class VimsupportTest( TestCase ):
   @patch( 'ycm.vimsupport.VariableExists', return_value = False )
   @patch( 'ycm.vimsupport.SetFittingHeightForCurrentWindow' )
   @patch( 'ycm.vimsupport.GetBufferNumberForFilename',
-          side_effect = [ -1, -1, 1 ],
+          side_effect = [ -1, 1 ],
           new_callable = ExtendedMock )
   @patch( 'ycm.vimsupport.BufferIsVisible',
-          side_effect = [ False, False, True ],
+          side_effect = [ False, True ],
           new_callable = ExtendedMock )
   @patch( 'ycm.vimsupport.OpenFilename',
           new_callable = ExtendedMock )
   @patch( 'ycm.vimsupport.PostVimMessage', new_callable = ExtendedMock )
-  @patch( 'ycm.vimsupport.Confirm',
-          return_value = True,
-          new_callable = ExtendedMock )
   @patch( 'vim.eval', return_value = 10, new_callable = ExtendedMock )
   @patch( 'vim.command', new_callable = ExtendedMock )
   def test_ReplaceChunks_SingleFile_NotOpen( self,
                                              vim_command,
                                              vim_eval,
-                                             confirm,
                                              post_vim_message,
                                              open_filename,
                                              buffer_is_visible,
@@ -916,10 +956,7 @@ class VimsupportTest( TestCase ):
     with patch( 'vim.buffers', [ None, result_buffer, None ] ):
       vimsupport.ReplaceChunks( chunks )
 
-    # We checked if it was OK to open the file
-    confirm.assert_has_exact_calls( [
-      call( vimsupport.FIXIT_OPENING_BUFFERS_MESSAGE_FORMAT.format( 1 ) )
-    ] )
+    # FORK: We don't ask before opening the file
 
     # Ensure that we applied the replacement correctly
     assert_that( result_buffer.GetLines(), contains_exactly(
@@ -927,22 +964,18 @@ class VimsupportTest( TestCase ):
       'line3',
     ) )
 
-    # GetBufferNumberForFilename is called 3 times. The return values are set in
+    # GetBufferNumberForFilename is called twice. The return values are set in
     # the @patch call above:
-    #  - once to the check if we would require opening the file (so that we can
-    #    raise a warning) (-1 return)
     #  - once whilst applying the changes (-1 return)
-    #  - finally after calling OpenFilename (1 return)
+    #  - then after calling OpenFilename (1 return)
     get_buffer_number_for_filename.assert_has_exact_calls( [
-      call( single_buffer_name ),
       call( single_buffer_name ),
       call( single_buffer_name ),
     ] )
 
-    # BufferIsVisible is called 3 times for the same reasons as above, with the
+    # BufferIsVisible is called twice for the same reasons as above, with the
     # return of each one
     buffer_is_visible.assert_has_exact_calls( [
-      call( -1 ),
       call( -1 ),
       call( 1 ),
     ] )
@@ -1081,180 +1114,15 @@ class VimsupportTest( TestCase ):
 
 
   @patch( 'vim.current.window.cursor', ( 1, 1 ) )
-  @patch( 'ycm.vimsupport.GetBufferNumberForFilename',
-          side_effect = [ -1, -1, 1 ],
-          new_callable = ExtendedMock )
-  @patch( 'ycm.vimsupport.BufferIsVisible',
-          side_effect = [ False, False, True ],
-          new_callable = ExtendedMock )
-  @patch( 'ycm.vimsupport.OpenFilename',
-          new_callable = ExtendedMock )
-  @patch( 'ycm.vimsupport.PostVimMessage',
-          new_callable = ExtendedMock )
-  @patch( 'ycm.vimsupport.Confirm',
-          return_value = False,
-          new_callable = ExtendedMock )
-  @patch( 'vim.eval',
-          return_value = 10,
-          new_callable = ExtendedMock )
-  @patch( 'vim.command', new_callable = ExtendedMock )
-  def test_ReplaceChunks_User_Declines_To_Open_File(
-                                             self,
-                                             vim_command,
-                                             vim_eval,
-                                             confirm,
-                                             post_vim_message,
-                                             open_filename,
-                                             buffer_is_visible,
-                                             get_buffer_number_for_filename ):
-
-    # Same as above, except the user selects Cancel when asked if they should
-    # allow us to open lots of (ahem, 1) file.
-    single_buffer_name = os.path.realpath( 'single_file' )
-
-    chunks = [
-      _BuildChunk( 1, 1, 2, 1, 'replacement', single_buffer_name )
-    ]
-
-    result_buffer = VimBuffer(
-      single_buffer_name,
-      contents = [
-        'line1',
-        'line2',
-        'line3'
-      ]
-    )
-
-    with patch( 'vim.buffers', [ None, result_buffer, None ] ):
-      vimsupport.ReplaceChunks( chunks )
-
-    # We checked if it was OK to open the file
-    confirm.assert_has_exact_calls( [
-      call( vimsupport.FIXIT_OPENING_BUFFERS_MESSAGE_FORMAT.format( 1 ) )
-    ] )
-
-    # Ensure that buffer is not changed
-    assert_that( result_buffer.GetLines(), contains_exactly(
-      'line1',
-      'line2',
-      'line3',
-    ) )
-
-    # GetBufferNumberForFilename is called once. The return values are set in
-    # the @patch call above:
-    #  - once to the check if we would require opening the file (so that we can
-    #    raise a warning) (-1 return)
-    get_buffer_number_for_filename.assert_has_exact_calls( [
-      call( single_buffer_name ),
-    ] )
-
-    # BufferIsVisible is called once for the above file, which wasn't visible.
-    buffer_is_visible.assert_has_exact_calls( [
-      call( -1 ),
-    ] )
-
-    # We don't attempt to open any files or update any quickfix list or anything
-    # like that
-    open_filename.assert_not_called()
-    vim_eval.assert_not_called()
-    vim_command.assert_not_called()
-    post_vim_message.assert_not_called()
-
-
-  @patch( 'vim.current.window.cursor', ( 1, 1 ) )
-  @patch( 'ycm.vimsupport.GetBufferNumberForFilename',
-          side_effect = [ -1, -1, 1 ],
-          new_callable = ExtendedMock )
-  # Key difference is here: In the final check, BufferIsVisible returns False
-  @patch( 'ycm.vimsupport.BufferIsVisible',
-          side_effect = [ False, False, False ],
-          new_callable = ExtendedMock )
-  @patch( 'ycm.vimsupport.OpenFilename',
-          new_callable = ExtendedMock )
-  @patch( 'ycm.vimsupport.PostVimMessage',
-          new_callable = ExtendedMock )
-  @patch( 'ycm.vimsupport.Confirm',
-          return_value = True,
-          new_callable = ExtendedMock )
-  @patch( 'vim.eval',
-          return_value = 10,
-          new_callable = ExtendedMock )
-  @patch( 'vim.command',
-          new_callable = ExtendedMock )
-  def test_ReplaceChunks_User_Aborts_Opening_File(
-                                             self,
-                                             vim_command,
-                                             vim_eval,
-                                             confirm,
-                                             post_vim_message,
-                                             open_filename,
-                                             buffer_is_visible,
-                                             get_buffer_number_for_filename ):
-
-    # Same as above, except the user selects Abort or Quick during the
-    # "swap-file-found" dialog
-    single_buffer_name = os.path.realpath( 'single_file' )
-
-    chunks = [
-      _BuildChunk( 1, 1, 2, 1, 'replacement', single_buffer_name )
-    ]
-
-    result_buffer = VimBuffer(
-      single_buffer_name,
-      contents = [
-        'line1',
-        'line2',
-        'line3'
-      ]
-    )
-
-    with patch( 'vim.buffers', [ None, result_buffer, None ] ):
-      assert_that(
-        calling( vimsupport.ReplaceChunks ).with_args( chunks ),
-                 raises( RuntimeError,
-                   'Unable to open file: .+single_file\n'
-                   'FixIt/Refactor operation aborted prior to completion. '
-                   'Your files have not been fully updated. '
-                   'Please use undo commands to revert the applied changes.' ) )
-
-    # We checked if it was OK to open the file
-    confirm.assert_has_exact_calls( [
-      call( vimsupport.FIXIT_OPENING_BUFFERS_MESSAGE_FORMAT.format( 1 ) )
-    ] )
-
-    # Ensure that buffer is not changed
-    assert_that( result_buffer.GetLines(), contains_exactly(
-      'line1',
-      'line2',
-      'line3',
-    ) )
-
-    # We tried to open this file
-    open_filename.assert_called_with( single_buffer_name, {
-      'focus': True,
-      'fix': True,
-      'size': 10
-    } )
-    vim_eval.assert_called_with( "&previewheight" )
-
-    # But raised an exception before issuing the message at the end
-    post_vim_message.assert_not_called()
-
-
-  @patch( 'vim.current.window.cursor', ( 1, 1 ) )
   @patch( 'ycm.vimsupport.VariableExists', return_value = False )
   @patch( 'ycm.vimsupport.SetFittingHeightForCurrentWindow' )
   @patch( 'ycm.vimsupport.GetBufferNumberForFilename', side_effect = [
-            22, # first_file (check)
-            -1, # second_file (check)
             22, # first_file (apply)
             -1, # second_file (apply)
             19, # second_file (check after open)
           ],
           new_callable = ExtendedMock )
   @patch( 'ycm.vimsupport.BufferIsVisible', side_effect = [
-            True,  # first_file (check)
-            False, # second_file (check)
             True,  # first_file (apply)
             False, # second_file (apply)
             True,  # side_effect (check after open)
@@ -1264,8 +1132,6 @@ class VimsupportTest( TestCase ):
           new_callable = ExtendedMock )
   @patch( 'ycm.vimsupport.PostVimMessage',
           new_callable = ExtendedMock )
-  @patch( 'ycm.vimsupport.Confirm', return_value = True,
-          new_callable = ExtendedMock )
   @patch( 'vim.eval', return_value = 10,
           new_callable = ExtendedMock )
   @patch( 'vim.command',
@@ -1273,7 +1139,6 @@ class VimsupportTest( TestCase ):
   def test_ReplaceChunks_MultiFile_Open( self,
                                          vim_command,
                                          vim_eval,
-                                         confirm,
                                          post_vim_message,
                                          open_filename,
                                          buffer_is_visible,
@@ -1319,15 +1184,10 @@ class VimsupportTest( TestCase ):
     get_buffer_number_for_filename.assert_has_exact_calls( [
       call( first_buffer_name ),
       call( second_buffer_name ),
-      call( first_buffer_name ),
-      call( second_buffer_name ),
       call( second_buffer_name ),
     ] )
 
-    # We checked if it was OK to open the file
-    confirm.assert_has_exact_calls( [
-      call( vimsupport.FIXIT_OPENING_BUFFERS_MESSAGE_FORMAT.format( 1 ) )
-    ] )
+    # FORK: We don't ask before opening the file
 
     # Ensure that buffers are updated
     assert_that( second_file.GetLines(), contains_exactly(

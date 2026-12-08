@@ -138,3 +138,20 @@ class MessagesRequestTest( TestCase ):
             warning=False,
             truncate=True ),
     ] )
+
+
+  @patch( 'ycm.client.messages_request.ReplaceChunks',
+          side_effect = [ ( 1, { '/a' } ), ( 2, { '/a', '/b' } ) ] )
+  def test_HandlePollResponse_FixIts( self, replace_chunks ):
+    diagnostics_handler = ExtendedMock()
+    assert_that( _HandlePollResponse( [ {
+      'fixits': [ { 'chunks': [ 'one' ] }, { 'chunks': [ 'two', 'three' ] } ]
+    } ], diagnostics_handler ), equal_to( True ) )
+
+    replace_chunks.assert_has_calls( [
+      call( [ 'one' ], silent = True ),
+      call( [ 'two', 'three' ], silent = True ),
+    ] )
+    diagnostics_handler.BuffersModifiedByServer.assert_has_exact_calls( [
+      call( { '/a', '/b' } )
+    ] )

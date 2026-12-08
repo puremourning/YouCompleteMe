@@ -37,12 +37,6 @@ BUFFER_COMMAND_MAP = { 'same-buffer'      : 'edit',
                        'vertical-split'   : 'vsplit',
                        'new-tab'          : 'tabedit' }
 
-FIXIT_OPENING_BUFFERS_MESSAGE_FORMAT = (
-    'The requested operation will apply changes to {0} files which are not '
-    'currently open. This will therefore open {0} new files in the hidden '
-    'buffers. The quickfix list can then be used to review the changes. No '
-    'files will be written to disk. Do you wish to continue?' )
-
 NO_SELECTION_MADE_MSG = "No valid selection was made; aborting."
 
 # When we're in a buffer without a file name associated with it, we need to
@@ -941,28 +935,6 @@ def GetIntValue( variable ):
   return int( vim.eval( variable ) or 0 )
 
 
-def _SortChunksByFile( chunks ):
-  """Sort the members of the list |chunks| (which must be a list of dictionaries
-  conforming to ycmd.responses.FixItChunk) by their filepath. Returns a new
-  list in arbitrary order."""
-
-  chunks_by_file = defaultdict( list )
-
-  for chunk in chunks:
-    filepath = chunk[ 'range' ][ 'start' ][ 'filepath' ]
-    chunks_by_file[ filepath ].append( chunk )
-
-  return chunks_by_file
-
-
-def _GetNumNonVisibleFiles( file_list ):
-  """Returns the number of file in the iterable list of files |file_list| which
-  are not curerntly open in visible windows"""
-  return len(
-      [ f for f in file_list
-        if not BufferIsVisible( GetBufferNumberForFilename( f ) ) ] )
-
-
 def _OpenFileInSplitIfNeeded( filepath ):
   """Ensure that the supplied filepath is open in a visible window, opening a
   new split if required. Returns the buffer number of the file and an indication
@@ -1021,53 +993,61 @@ def ReplaceChunks( chunks, silent=False ):
   |chunks| is a list of changes defined by ycmd.responses.FixItChunk,
   which may apply arbitrary modifications to arbitrary files.
 
+  FORK: a chunk may instead be a file operation ('resource_op': create, rename
+  or delete), which is performed in order with the text changes.
+
   If a file specified in a particular chunk is not currently open in a visible
-  buffer (i.e., one in a window visible in the current tab), we:
-    - issue a warning to the user that we're going to open new files (and offer
-      her the option to abort cleanly)
-    - open the file in a new split, make the changes, then hide the buffer.
+  buffer (i.e., one in a window visible in the current tab), we open the file in
+  a new split, make the changes, then hide the buffer.
 
   If for some reason a file could not be opened or changed, raises RuntimeError.
-  Otherwise, returns no meaningful value."""
-
-  # We apply the edits file-wise for efficiency.
-  chunks_by_file = _SortChunksByFile( chunks )
-
-  # We sort the file list simply to enable repeatable testing.
-  sorted_file_list = sorted( chunks_by_file.keys() )
-
-  if not silent:
-    # Make sure the user is prepared to have her screen mutilated by the new
-    # buffers.
-    num_files_to_open = _GetNumNonVisibleFiles( sorted_file_list )
-
-    if num_files_to_open > 0:
-      if not Confirm(
-            FIXIT_OPENING_BUFFERS_MESSAGE_FORMAT.format( num_files_to_open ) ):
-        return
+  Otherwise, returns the number of chunks and the set of files changed."""
 
   # Store the list of locations where we applied changes. We use this to display
   # the quickfix window showing the user where we applied changes.
   locations = []
+  files_changed = set()
 
-  for filepath in sorted_file_list:
-    buffer_num, close_window = _OpenFileInSplitIfNeeded( filepath )
+  # Text changes for each file, applied file-wise for efficiency: when we reach
+  # a file operation on the file, or at the end
+  chunks_by_filepath = defaultdict( list )
 
-    locations.extend( ReplaceChunksInBuffer( chunks_by_file[ filepath ],
-                                             vim.buffers[ buffer_num ] ) )
+  for chunk in chunks:
+    if 'resource_op' not in chunk:
+      filepath = chunk[ 'range' ][ 'start' ][ 'filepath' ]
+      chunks_by_filepath[ filepath ].append( chunk )
+      continue
 
-    # When opening tons of files, we don't want to have a split for each new
-    # file, as this simply does not scale, so we open the window, make the
-    # edits, then hide the window.
-    if close_window:
-      # Some plugins (I'm looking at you, syntastic) might open a location list
-      # for the window we just opened. We don't want that location list hanging
-      # around, so we close it. lclose is a no-op if there is no location list.
-      vim.command( 'lclose' )
+    resource_op = chunk[ 'resource_op' ]
+    if resource_op[ 'op' ] == 'create':
+      filepath = resource_op[ 'uri' ]
+      # Text changes for the file before it's created are a server error
+      chunks_by_filepath.pop( filepath, None )
+      files_changed.add( filepath )
+      locations.append( _CreateFile( filepath ) )
+    elif resource_op[ 'op' ] == 'delete':
+      filepath = resource_op[ 'uri' ]
+      # No point changing a file we're deleting
+      chunks_by_filepath.pop( filepath, None )
+      files_changed.add( filepath )
+      locations.append( _DeleteFile(
+        filepath,
+        resource_op[ 'options' ].get( 'recursive', False ) ) )
+    else:
+      # Make the changes to the file before renaming it
+      locations.extend( _ApplyChunksToFile(
+        chunks_by_filepath.pop( resource_op[ 'old_filepath' ], [] ),
+        resource_op[ 'old_filepath' ],
+        files_changed ) )
+      files_changed.add( resource_op[ 'new_filepath' ] )
+      locations.append( _RenameFile( resource_op[ 'old_filepath' ],
+                                     resource_op[ 'new_filepath' ] ) )
 
-      # Note that this doesn't lose our changes. It simply "hides" the buffer,
-      # which can later be re-accessed via the quickfix list or `:ls`
-      vim.command( 'hide' )
+  # We sort the file list simply to enable repeatable testing.
+  for filepath in sorted( chunks_by_filepath.keys() ):
+    locations.extend( _ApplyChunksToFile( chunks_by_filepath[ filepath ],
+                                          filepath,
+                                          files_changed ) )
 
   # Open the quickfix list, populated with entries for each location we changed.
   if not silent:
@@ -1075,6 +1055,79 @@ def ReplaceChunks( chunks, silent=False ):
       SetQuickFixList( locations )
 
     PostVimMessage( f'Applied { len( chunks ) } changes', warning = False )
+
+  return ( len( chunks ), files_changed )
+
+
+def _ApplyChunksToFile( chunks, filepath, files_changed ):
+  """Apply the text changes |chunks| to the file |filepath|, adding it to the
+  set |files_changed|, and return the locations of the changes."""
+  if not chunks:
+    return []
+
+  buffer_num, close_window = _OpenFileInSplitIfNeeded( filepath )
+  files_changed.add( filepath )
+
+  locations = ReplaceChunksInBuffer( chunks, vim.buffers[ buffer_num ] )
+
+  # When opening tons of files, we don't want to have a split for each new
+  # file, as this simply does not scale, so we open the window, make the
+  # edits, then hide the window.
+  if close_window:
+    # Some plugins (I'm looking at you, syntastic) might open a location list
+    # for the window we just opened. We don't want that location list hanging
+    # around, so we close it. lclose is a no-op if there is no location list.
+    vim.command( 'lclose' )
+
+    # Note that this doesn't lose our changes. It simply "hides" the buffer,
+    # which can later be re-accessed via the quickfix list or `:ls`
+    vim.command( 'hide' )
+
+  return locations
+
+
+def _FileLocation( buffer_num, filepath, text ):
+  return {
+    'bufnr': buffer_num,
+    'filename': filepath,
+    'lnum': 1,
+    'col': 1,
+    'text': text,
+    'type': 'F',
+  }
+
+
+def _CreateFile( filepath ):
+  os.makedirs( os.path.dirname( filepath ), exist_ok = True )
+  buffer_num, _ = _OpenFileInSplitIfNeeded( filepath )
+  return _FileLocation( buffer_num, filepath, 'File created' )
+
+
+def _DeleteFile( filepath, recursive ):
+  buffer_num = GetBufferNumberForFilename( filepath )
+  if buffer_num >= 0:
+    vim.command( f'bdelete! { buffer_num }' )
+  flags = 'rf' if recursive else ''
+  vim.eval( f"delete( '{ EscapeForVim( filepath ) }', '{ flags }' )" )
+  return _FileLocation( buffer_num, filepath, 'File deleted' )
+
+
+def _RenameFile( old_filepath, new_filepath ):
+  # Save the buffer's contents (including any changes we just made) to the
+  # file, as we're about to delete the buffer
+  buffer_num = GetBufferNumberForFilename( old_filepath )
+  if buffer_num >= 0:
+    vim.eval( f"writefile( getbufline( { buffer_num }, 1, '$' ), "
+              f"'{ EscapeForVim( old_filepath ) }' )" )
+    vim.command( f'bdelete! { buffer_num }' )
+
+  os.makedirs( os.path.dirname( new_filepath ), exist_ok = True )
+  vim.eval( f"rename( '{ EscapeForVim( old_filepath ) }', "
+            f"'{ EscapeForVim( new_filepath ) }' )" )
+  buffer_num, _ = _OpenFileInSplitIfNeeded( new_filepath )
+  return _FileLocation( buffer_num,
+                        new_filepath,
+                        f"File renamed from '{ old_filepath }'" )
 
 
 def ReplaceChunksInBuffer( chunks, vim_buffer ):
@@ -1145,6 +1198,12 @@ def ReplaceChunk( start, end, replacement_text, vim_buffer ):
   # there is actually no new line. When this happens, recompute the end position
   # of where the chunk is applied and remove all trailing characters in the
   # chunk.
+  # FORK: A chunk may start more than one line past the end of the buffer (e.g.
+  # in a file the FixIt created): add empty lines up to the last one (which is
+  # handled below).
+  while start_line > len( vim_buffer ):
+    vim_buffer.append( '' )
+
   if end_line >= len( vim_buffer ):
     end_column = len( ToBytes( vim_buffer[ -1 ] ) )
     end_line = len( vim_buffer ) - 1

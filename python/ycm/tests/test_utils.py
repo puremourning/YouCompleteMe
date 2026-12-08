@@ -475,6 +475,10 @@ class VimBuffer:
     return self.contents.__setitem__( key, value )
 
 
+  def append( self, line ):
+    self.contents.append( line )
+
+
   def GetLines( self ):
     """Returns the contents of the buffer as a list of unicode strings."""
     return [ ToUnicode( x ) for x in self.contents ]
