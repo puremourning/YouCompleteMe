@@ -285,3 +285,34 @@ class PostcompleteTest( TestCase ):
         call( 'one', silent = True ),
         call( 'two', silent = True ),
       ] )
+
+
+  @patch( 'ycm.vimsupport.ExpandSnippet' )
+  def test_PostCompleteSnippet_Expands( self, expand_snippet ):
+    with _SetUpCompleteDone() as request:
+      request._OnCompleteDone_Snippet( {
+        'snippet': { 'snippet': 'foo(${1:x})', 'trigger_string': 'foo' } } )
+      expand_snippet.assert_called_once_with( 'foo(${1:x})', 'foo' )
+
+
+  @patch( 'ycm.vimsupport.ExpandSnippet' )
+  def test_PostCompleteSnippet_NoSnippet( self, expand_snippet ):
+    with _SetUpCompleteDone() as request:
+      request._OnCompleteDone_Snippet( { 'fixits': [] } )
+      expand_snippet.assert_not_called()
+
+
+  @patch( 'ycm.vimsupport.CurrentFiletypes', return_value = [ 'ycmtest' ] )
+  @patch( 'ycm.vimsupport.GetVariableValue',
+          CompletedItemWithExtraData( {
+            'snippet': { 'snippet': 'f($1)', 'trigger_string': 'f' } } ) )
+  def test_OnCompleteDone_FixItThenSnippet( self, *args ):
+    with _SetUpCompleteDone() as request:
+      calls = MagicMock()
+      request._OnCompleteDone_FixIt = calls.fixit
+      request._OnCompleteDone_Snippet = calls.snippet
+      request.OnCompleteDone()
+      extra_data = { 'snippet': { 'snippet': 'f($1)', 'trigger_string': 'f' } }
+      assert_that( calls.mock_calls,
+                   equal_to( [ call.fixit( extra_data ),
+                               call.snippet( extra_data ) ] ) )

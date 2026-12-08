@@ -1518,3 +1518,15 @@ def BuildQfListItem( goto_data_item ):
     qf_item[ 'col' ] = goto_data_item[ 'column_num' ]
 
   return qf_item
+
+
+def ExpandSnippet( snippet, trigger_string ):
+  """Expands |snippet| in place of |trigger_string|, which must be just before
+  the cursor, using UltiSnips if it's installed."""
+  if not GetBoolValue( "exists( '*UltiSnips#Anon' ) || "
+                       "exists( 'g:did_plugin_ultisnips' )" ):
+    return
+  vim.eval( f"UltiSnips#Anon( '{ EscapeForVim( snippet ) }', "
+                            f"'{ EscapeForVim( trigger_string ) }', "
+                             "'', "
+                             "'i' )" )

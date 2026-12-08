@@ -88,6 +88,7 @@ class CompletionRequest( BaseRequest ):
       self._OnCompleteDone_Csharp( extra_data )
     else:
       self._OnCompleteDone_FixIt( extra_data )
+      self._OnCompleteDone_Snippet( extra_data )
 
 
   def _GetCompletionExtraData( self ):
@@ -120,6 +121,15 @@ class CompletionRequest( BaseRequest ):
   def _OnCompleteDone_FixIt( self, extra_data ):
     for fixit in _GetFixItCompletion( extra_data ) or []:
       vimsupport.ReplaceChunks( fixit[ 'chunks' ], silent=True )
+
+
+  def _OnCompleteDone_Snippet( self, extra_data ):
+    # The server inserted the snippet's trigger string (its label); expand the
+    # snippet in its place
+    snippet = extra_data.get( 'snippet' )
+    if snippet:
+      vimsupport.ExpandSnippet( snippet[ 'snippet' ],
+                                snippet[ 'trigger_string' ] )
 
 
 def _GetRequiredNamespaceImport( extra_data ):
@@ -163,9 +173,17 @@ def ConvertCompletionDataToVimData( completion_data ):
         preview_info = extra_menu_info + '\n\n' + preview_info
       extra_menu_info = extra_menu_info[ : ( max_width - 3 ) ] + '...'
 
+  # Mark items that expand to a snippet (*) or apply a FixIt (+)
+  extra_data = completion_data.get( 'extra_data', {} )
+  marker = ( ( '*' if 'snippet' in extra_data else '' ) +
+             ( '+' if extra_data.get( 'fixits' ) else '' ) )
+  abbr = completion_data.get( 'menu_text', '' )
+  if marker:
+    abbr = marker + ( abbr or completion_data[ 'insertion_text' ] )
+
   return {
     'word'     : completion_data[ 'insertion_text' ],
-    'abbr'     : completion_data.get( 'menu_text', '' ),
+    'abbr'     : abbr,
     'menu'     : extra_menu_info,
     'info'     : preview_info,
     'kind'     : ToUnicode( completion_data.get( 'kind', '' ) )[ :1 ].lower(),
@@ -179,7 +197,7 @@ def ConvertCompletionDataToVimData( completion_data ):
     #
     # We convert to string because completion user data items must be strings.
     # Note: Since 8.2.0084 we don't need to use json.dumps() here.
-    'user_data': json.dumps( completion_data.get( 'extra_data', {} ) )
+    'user_data': json.dumps( extra_data )
   }
 
 

@@ -2204,3 +2204,24 @@ class VimsupportTest( TestCase ):
     assert_that( not vimsupport.VimVersionAtLeast( '7.4.1579' ) )
     assert_that( not vimsupport.VimVersionAtLeast( '7.4.1898' ) )
     assert_that( not vimsupport.VimVersionAtLeast( '8.1.278' ) )
+
+
+  @patch( 'vim.eval', new_callable = ExtendedMock )
+  def test_ExpandSnippet_UltiSnips( self, vim_eval ):
+    vim_eval.side_effect = lambda e: '1' if e.startswith( 'exists' ) else None
+    vimsupport.ExpandSnippet( "foo(${1:it's})", 'foo' )
+    vim_eval.assert_has_exact_calls( [
+      call( "exists( '*UltiSnips#Anon' ) || "
+            "exists( 'g:did_plugin_ultisnips' )" ),
+      call( "UltiSnips#Anon( 'foo(${1:it''s})', 'foo', '', 'i' )" ),
+    ] )
+
+
+  @patch( 'vim.eval', new_callable = ExtendedMock )
+  def test_ExpandSnippet_NoUltiSnips( self, vim_eval ):
+    vim_eval.return_value = '0'
+    vimsupport.ExpandSnippet( 'foo($1)', 'foo' )
+    vim_eval.assert_has_exact_calls( [
+      call( "exists( '*UltiSnips#Anon' ) || "
+            "exists( 'g:did_plugin_ultisnips' )" ),
+    ] )

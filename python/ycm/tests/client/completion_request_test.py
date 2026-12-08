@@ -69,6 +69,24 @@ class ConvertCompletionResponseToVimDatasTest( TestCase ):
     } )
 
 
+  def test_SnippetAndFixItMarkers( self ):
+    base = { 'equal': 1, 'dup': 1, 'empty': 1, 'menu': '', 'info': '',
+             'kind': '' }
+    for extra_data, menu_text, abbr in [
+      ( { 'snippet': {} }, 'f(x)', '*f(x)' ),
+      ( { 'fixits': [ {} ] }, None, '+INSERT' ),
+      ( { 'snippet': {}, 'fixits': [ {} ] }, 'f(x)', '*+f(x)' ),
+      ( { 'fixits': [] }, 'f(x)', 'f(x)' ),
+    ]:
+      completion = { 'insertion_text': 'INSERT', 'extra_data': extra_data }
+      if menu_text:
+        completion[ 'menu_text' ] = menu_text
+      self._Check( completion, dict( base,
+                                     word = 'INSERT',
+                                     abbr = abbr,
+                                     user_data = json.dumps( extra_data ) ) )
+
+
   def test_OnlyInsertionTextField( self ):
     self._Check( {
       'insertion_text':  'INSERTION TEXT'
